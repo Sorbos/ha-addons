@@ -1,0 +1,13 @@
+name: Nvidia power saving
+version: "0.1.0"
+slug: nvidia_power
+description: Lets a laptop's unused Nvidia graphics chip power down, with a switch and status sensor in Home Assistant.
+url: https://github.com/Sorbos/ha-addons
+arch:
+  - amd64
+startup: services
+boot: auto
+init: false
+homeassistant_api: true
+full_access: true
+apparmor: false
