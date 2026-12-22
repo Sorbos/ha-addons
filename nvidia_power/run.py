@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import os
+import subprocess
 from pathlib import Path
 
 import aiohttp
@@ -93,6 +94,48 @@ def parent_port(dev: Path) -> Path | None:
     if (parent / "power/control").exists():
         return parent
     return None
+
+
+def control_files() -> list[Path]:
+    funcs = nvidia_functions()
+    files = [dev / "power/control" for dev in funcs]
+    port = parent_port(funcs[0]) if funcs else None
+    if port:
+        files.append(port / "power/control")
+    return files
+
+
+def writable(files: list[Path]) -> bool:
+    return bool(files) and all(os.access(f, os.W_OK) for f in files)
+
+
+def run_mount(*args: str) -> bool:
+    result = subprocess.run(["mount", *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        log.info("mount %s failed: %s", " ".join(args), result.stderr.strip())
+    return result.returncode == 0
+
+
+def ensure_write_access() -> bool:
+    """Docker mounts /sys read-only; with SYS_ADMIN we can make it writable."""
+    global SYSFS, PCI_DEVICES
+    if not nvidia_functions():
+        return False
+    if writable(control_files()):
+        return True
+    if run_mount("-o", "remount,rw", str(SYSFS)) and writable(control_files()):
+        return True
+    # Fall back to a fresh read-write sysfs mount of our own.
+    alt = Path("/run/sysfs-rw")
+    alt.mkdir(parents=True, exist_ok=True)
+    if run_mount("-t", "sysfs", "sysfs", str(alt)):
+        original = SYSFS, PCI_DEVICES
+        SYSFS, PCI_DEVICES = alt, alt / "bus/pci/devices"
+        if nvidia_functions() and writable(control_files()):
+            return True
+        SYSFS, PCI_DEVICES = original
+        subprocess.run(["umount", str(alt)], capture_output=True)
+    return False
 
 
 def apply(saving: bool) -> None:
@@ -284,6 +327,12 @@ async def main() -> None:
         log.info("Nvidia functions: %s", ", ".join(f.name for f in funcs))
     else:
         log.warning("No Nvidia chip found under %s", PCI_DEVICES)
+    if ensure_write_access():
+        log.info("Write access to the chip's power settings: YES (%s)",
+                 ", ".join(str(f.parent.parent.name) for f in control_files()))
+    else:
+        log.error("Write access to the chip's power settings: NO. The switch will not work. "
+                  "Check that the add-on is up to date (0.1.2 or later).")
     async with aiohttp.ClientSession() as session:
         await asyncio.gather(poll_loop(session), switch_loop(session))
 
