@@ -25,7 +25,8 @@ get read-only, so it asks for the SYS_ADMIN capability to make them writable. Pr
 
 - **`input_boolean.nvidia_power_saving`** ("Nvidia power saving"): created on
   first start, off. Turn it on to let the chip power down; off returns to the
-  normal always-on behaviour. The add-on reapplies it on every start.
+  normal always-on behaviour. It is never re-applied at startup: after a restart the switch is turned off
+  and the chip stays powered until you turn it on again.
 - **`sensor.nvidia_gpu_power`** ("Nvidia chip power"): `off` (D3cold, power
   cut), `sleeping` (D3hot, low power but still fed), `on` (D0) or `not found`.
   Updated every 30 seconds. Attributes show the raw kernel values.
