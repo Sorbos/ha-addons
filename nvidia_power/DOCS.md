@@ -24,9 +24,11 @@ get read-only, so it asks for the SYS_ADMIN capability to make them writable. Pr
 ## What you get
 
 - **`input_boolean.nvidia_power_saving`** ("Nvidia power saving"): created on
-  first start, off. Turn it on to let the chip power down; off returns to the
-  normal always-on behaviour. It is never re-applied at startup: after a restart the switch is turned off
-  and the chip stays powered until you turn it on again.
+  first start, off. Needs `allow_power_saving: true` in the configuration.
+  Turn it on to let the chip power down. Once the chip is down, turning the
+  switch off doesn't wake it (that can freeze the laptop); a restart does.
+  Power saving is never re-applied at startup: after a restart the switch is
+  turned off and the chip stays powered until you turn it on again.
 - **`sensor.nvidia_gpu_power`** ("Nvidia chip power"): `off` (D3cold, power
   cut), `sleeping` (D3hot, low power but still fed), `on` (D0) or `not found`.
   Updated every 30 seconds. Attributes show the raw kernel values.
