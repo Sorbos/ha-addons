@@ -22,7 +22,26 @@ SYSFS = Path(os.environ.get("SYSFS_ROOT", "/sys"))
 PCI_DEVICES = SYSFS / "bus/pci/devices"
 NVIDIA_VENDOR = "0x10de"
 
-TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
+def load_token() -> str:
+    """The Supervisor's API token.
+
+    s6-overlay resets the environment of the main process, so the token may only
+    be available in its container_environment folder.
+    """
+    for name in ("SUPERVISOR_TOKEN", "HASSIO_TOKEN"):
+        if os.environ.get(name):
+            return os.environ[name].strip()
+        for folder in ("/run/s6/container_environment", "/var/run/s6/container_environment"):
+            try:
+                value = Path(folder, name).read_text().strip()
+            except OSError:
+                continue
+            if value:
+                return value
+    return ""
+
+
+TOKEN = load_token()
 API = "http://supervisor/core/api"
 WS_URL = "ws://supervisor/core/websocket"
 
@@ -119,8 +138,31 @@ def status() -> tuple[str, dict]:
 HEADERS = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
 
 
+_last_logged: dict[str, object] = {}
+
+
+def log_once(key: str, level: int, msg: str, *args) -> None:
+    """Log a message only when it differs from the last one with the same key."""
+    text = msg % args if args else msg
+    if _last_logged.get(key) != text:
+        _last_logged[key] = text
+        log.log(level, text)
+
+
+def clear_log(key: str, msg: str | None = None) -> None:
+    if _last_logged.pop(key, None) is not None and msg:
+        log.info(msg)
+
+
 async def publish_status(session: aiohttp.ClientSession) -> None:
     state, attrs = status()
+    log_once(
+        "chip", logging.INFO, "Nvidia chip: %s (power_state=%s, control=%s, port %s=%s)",
+        state, attrs.get("power_state"), attrs.get("control"),
+        attrs.get("port"), attrs.get("port_power_state"),
+    )
+    if not TOKEN:
+        return
     attrs.update(
         friendly_name="Nvidia chip power",
         icon="mdi:expansion-card-variant" if state == "on" else "mdi:expansion-card",
@@ -130,9 +172,11 @@ async def publish_status(session: aiohttp.ClientSession) -> None:
             f"{API}/states/{SENSOR_ID}", headers=HEADERS, data=json.dumps({"state": state, "attributes": attrs})
         ) as resp:
             if resp.status >= 300:
-                log.warning("Status update failed: HTTP %s", resp.status)
+                log_once("status", logging.WARNING, "Status update to Home Assistant failed: HTTP %s", resp.status)
+            else:
+                clear_log("status", "Status updates to Home Assistant work again")
     except aiohttp.ClientError as err:
-        log.warning("Status update failed: %s", err)
+        log_once("status", logging.WARNING, "Status update to Home Assistant failed: %s", err)
 
 
 async def poll_loop(session: aiohttp.ClientSession) -> None:
@@ -185,6 +229,13 @@ async def ensure_switch(ws: Ws) -> str | None:
 
 
 async def switch_loop(session: aiohttp.ClientSession) -> None:
+    if not TOKEN:
+        log.error(
+            "No Supervisor token found, so the add-on can't talk to Home Assistant. "
+            "Only the log shows the chip's state. Check that the add-on has "
+            "Home Assistant API access."
+        )
+        return
     while True:
         try:
             async with session.ws_connect(WS_URL, heartbeat=30) as raw:
@@ -192,7 +243,9 @@ async def switch_loop(session: aiohttp.ClientSession) -> None:
                 await raw.send_json({"type": "auth", "access_token": TOKEN})
                 auth = await raw.receive_json()
                 if auth.get("type") != "auth_ok":
-                    raise RuntimeError(f"Auth failed: {auth}")
+                    raise RuntimeError(f"Home Assistant refused the login ({auth.get('message')})")
+                clear_log("ws")
+                log.info("Connected to Home Assistant")
                 ws = Ws(raw)
 
                 entity_id = await ensure_switch(ws)
@@ -220,11 +273,12 @@ async def switch_loop(session: aiohttp.ClientSession) -> None:
                         await asyncio.sleep(2)
                         await publish_status(session)
         except (aiohttp.ClientError, RuntimeError, asyncio.TimeoutError, TypeError, ValueError) as err:
-            log.warning("Connection to Home Assistant lost (%s), retrying in 15 s", err)
+            log_once("ws", logging.WARNING, "No connection to Home Assistant (%s). Retrying every 15 s.", err)
         await asyncio.sleep(15)
 
 
 async def main() -> None:
+    log.info("Supervisor token %s", "found" if TOKEN else "MISSING")
     funcs = nvidia_functions()
     if funcs:
         log.info("Nvidia functions: %s", ", ".join(f.name for f in funcs))

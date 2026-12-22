@@ -10,7 +10,7 @@ switch it and shows the result.
 ## Before you start
 
 The add-on writes to the kernel's `/sys` settings, so it needs full hardware
-access. On the add-on's Info page, turn **Protection mode** off before starting it.
+access. On the add-on's Info page (Settings > Apps), turn **Protection mode** off before starting it.
 
 ## What you get
 

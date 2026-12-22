@@ -8,4 +8,4 @@ LABEL \
   io.hass.type="app" \
   io.hass.arch="amd64"
 
-CMD [ "python3", "-u", "/app/run.py" ]
+CMD [ "/command/with-contenv", "python3", "-u", "/app/run.py" ]
