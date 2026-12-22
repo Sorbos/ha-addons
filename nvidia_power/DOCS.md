@@ -7,6 +7,15 @@ runtime power management is allowed for the chip and the PCIe port above it.
 Whether that works depends on the laptop's firmware, so this add-on lets you
 switch it and shows the result.
 
+## Warning
+
+On some Intel Skylake/Kaby Lake laptops, an Nvidia chip that has been powered
+down can't power back up, and the whole system locks up
+([kernel bug 156341](https://bugzilla.kernel.org/show_bug.cgi?id=156341)).
+Normal Linux drivers work around this, but Home Assistant OS has none. Power
+saving is therefore off unless you set `allow_power_saving: true`, it is never
+re-applied after a restart, and a powered-down chip is only woken by a restart.
+
 ## Before you start
 
 The add-on writes to the kernel's `/sys` settings, which add-ons normally only

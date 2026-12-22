@@ -43,6 +43,16 @@ def load_token() -> str:
 
 
 TOKEN = load_token()
+
+
+def load_allow() -> bool:
+    try:
+        return bool(json.loads(Path("/data/options.json").read_text()).get("allow_power_saving"))
+    except (OSError, ValueError):
+        return False
+
+
+ALLOW = load_allow()
 API = "http://supervisor/core/api"
 WS_URL = "ws://supervisor/core/websocket"
 
@@ -228,6 +238,16 @@ async def poll_loop(session: aiohttp.ClientSession) -> None:
         await asyncio.sleep(POLL_SECONDS)
 
 
+async def turn_off(session: aiohttp.ClientSession, entity_id: str) -> None:
+    try:
+        async with session.post(f"{API}/services/input_boolean/turn_off", headers=HEADERS,
+                                data=json.dumps({"entity_id": entity_id})) as resp:
+            if resp.status >= 300:
+                log.warning("Could not turn off %s: HTTP %s", entity_id, resp.status)
+    except aiohttp.ClientError as err:
+        log.warning("Could not turn off %s: %s", entity_id, err)
+
+
 async def get_state(session: aiohttp.ClientSession, entity_id: str) -> str | None:
     async with session.get(f"{API}/states/{entity_id}", headers=HEADERS) as resp:
         if resp.status != 200:
@@ -295,11 +315,12 @@ async def switch_loop(session: aiohttp.ClientSession) -> None:
                 if entity_id is None:
                     await asyncio.sleep(300)
                     continue
-                current = await get_state(session, entity_id)
-                if current in ("on", "off"):
-                    apply(current == "on")
-                    await asyncio.sleep(2)
-                    await publish_status(session)
+                # Never re-apply power saving at startup: if it froze the laptop,
+                # restarting must not freeze it again.
+                if await get_state(session, entity_id) == "on":
+                    log.warning("Switch was on at startup. Turning it off; power saving is "
+                                "never re-applied automatically.")
+                    await turn_off(session, entity_id)
 
                 await ws.call({"type": "subscribe_events", "event_type": "state_changed"})
                 log.info("Watching %s", entity_id)
@@ -311,10 +332,23 @@ async def switch_loop(session: aiohttp.ClientSession) -> None:
                     if event.get("entity_id") != entity_id:
                         continue
                     new = (event.get("new_state") or {}).get("state")
-                    if new in ("on", "off"):
-                        apply(new == "on")
-                        await asyncio.sleep(2)
-                        await publish_status(session)
+                    if new == "on":
+                        if not ALLOW:
+                            log.error("Power saving is disabled in the add-on's configuration "
+                                      "(allow_power_saving: false). Turning the switch back off.")
+                            await turn_off(session, entity_id)
+                            continue
+                        apply(True)
+                    elif new == "off":
+                        if status()[0] in ("off", "sleeping"):
+                            log.error("The chip is powered down. Waking it on this laptop can "
+                                      "freeze the system, so it stays down until the next restart.")
+                            continue
+                        apply(False)
+                    else:
+                        continue
+                    await asyncio.sleep(2)
+                    await publish_status(session)
         except (aiohttp.ClientError, RuntimeError, asyncio.TimeoutError, TypeError, ValueError) as err:
             log_once("ws", logging.WARNING, "No connection to Home Assistant (%s). Retrying every 15 s.", err)
         await asyncio.sleep(15)
@@ -322,6 +356,7 @@ async def switch_loop(session: aiohttp.ClientSession) -> None:
 
 async def main() -> None:
     log.info("Supervisor token %s", "found" if TOKEN else "MISSING")
+    log.info("allow_power_saving: %s", ALLOW)
     funcs = nvidia_functions()
     if funcs:
         log.info("Nvidia functions: %s", ", ".join(f.name for f in funcs))
